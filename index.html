@@ -281,7 +281,7 @@ function onMove(e) {
   ctx.beginPath();
   ctx.moveTo(last.x, last.y);
   ctx.lineTo(p.x, p.y);
-  ctx.strokeStyle = 'rgba(110, 160, 255, 0.75)';
+  ctx.strokeStyle = 'rgba(180, 100, 255, 0.85)';
   ctx.lineWidth   = 2;
   ctx.lineCap     = 'round';
   ctx.stroke();
@@ -316,8 +316,14 @@ function clearAll() {
 }
 
 // ── Slider ────────────────────────────────────────────────────
+function sliderToHarmonics(v) {
+  // Map linear slider 1..N_SAMP → log scale 1..N_SAMP
+  const t = (v - 1) / (N_SAMP - 1);
+  return Math.max(1, Math.round(Math.pow(N_SAMP, t)));
+}
+
 function onSlider() {
-  harmN = parseInt(slider.value, 10);
+  harmN = sliderToHarmonics(parseInt(slider.value, 10));
   countEl.textContent = `${harmN} / ${N_SAMP}`;
   if (mode === 'fourier') {
     tracePts = [];
@@ -329,8 +335,8 @@ function onSlider() {
 function updateSliderDisplay() {
   slider.max   = N_SAMP;
   slider.value = N_SAMP;
-  harmN        = N_SAMP;
-  countEl.textContent = `${N_SAMP} / ${N_SAMP}`;
+  harmN        = sliderToHarmonics(N_SAMP);
+  countEl.textContent = `${harmN} / ${N_SAMP}`;
 }
 
 // ── Path resampling ───────────────────────────────────────────
@@ -475,7 +481,7 @@ function renderFourier() {
     ctx.moveTo(origPath[0].x, origPath[0].y);
     for (let i = 1; i < origPath.length; i++) ctx.lineTo(origPath[i].x, origPath[i].y);
     ctx.closePath();
-    ctx.strokeStyle = 'rgba(50, 80, 160, 0.3)';
+    ctx.strokeStyle = 'rgba(160, 80, 220, 0.25)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
   }
