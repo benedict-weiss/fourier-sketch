@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fourier Sketch</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+
+body {
+  background: #07070f;
+  color: #a0b4d0;
+  font-family: 'JetBrains Mono', 'Courier New', monospace;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ─── Header ──────────────────────────────────────────── */
+#header {
+  flex-shrink: 0;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 22px;
+  border-bottom: 1px solid #101428;
+  background: #07070f;
+  z-index: 10;
+}
+
+#title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  color: #5a9ee8;
+}
+#title em { color: #f0be30; font-style: normal; }
+
+#controls { display: flex; align-items: center; gap: 22px; }
+
+/* ─── Harmonic slider ─────────────────────────────────── */
+#harmonic-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.35s;
+}
+#harmonic-wrap.show { opacity: 1; pointer-events: auto; }
+
+#harmonic-wrap > label {
+  font-size: 10px;
+  color: #3a5078;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+
+#slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 160px;
+  height: 3px;
+  background: #141830;
+  border-radius: 2px;
+  outline: none;
+  cursor: pointer;
+}
+#slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px; height: 13px;
+  background: #5a9ee8;
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: 0 0 7px #5a9ee870;
+}
+#slider::-moz-range-thumb {
+  width: 13px; height: 13px;
+  background: #5a9ee8;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+#harmonic-count {
+  font-size: 12px;
+  color: #f0be30;
+  min-width: 76px;
+  white-space: nowrap;
+}
+
+/* ─── Clear button ────────────────────────────────────── */
+#clear-btn {
+  font-family: inherit;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  padding: 6px 14px;
+  background: transparent;
+  border: 1px solid #1c2440;
+  color: #3a5078;
+  border-radius: 3px;
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s, box-shadow 0.2s;
+}
+#clear-btn:hover {
+  border-color: #5a9ee8;
+  color: #5a9ee8;
+  box-shadow: 0 0 10px #5a9ee820;
+}
+#clear-btn:active { background: #5a9ee810; }
+
+/* ─── Canvas ──────────────────────────────────────────── */
+#canvas-wrap {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+}
+
+#canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+  display: block;
+}
+
+/* ─── Status bar ──────────────────────────────────────── */
+#status {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  color: #28385a;
+  pointer-events: none;
+  white-space: nowrap;
+  transition: opacity 0.3s;
+}
+</style>
+</head>
+
+<body>
+<div id="header">
+  <div id="title">FOURIER<em>SKETCH</em></div>
+  <div id="controls">
+    <div id="harmonic-wrap">
+      <label>HARMONICS</label>
+      <input type="range" id="slider" min="1" max="512" value="512">
+      <span id="harmonic-count">512 / 512</span>
+    </div>
+    <button id="clear-btn">CLEAR</button>
+  </div>
+</div>
+
+<div id="canvas-wrap">
+  <canvas id="canvas"></canvas>
+  <div id="status">DRAW A CLOSED SHAPE</div>
+</div>
+
+<script>
+'use strict';
+
+// ── Constants ─────────────────────────────────────────────────
+const N_SAMP    = 512;     // resample + DFT size
+const CYCLE_SEC = 6;       // seconds per full animation cycle
+const MIN_PTS   = 20;      // minimum raw points before processing
+const GRID_PX   = 40;      // background grid cell size
+const TAU       = 2 * Math.PI;
+
+// ── DOM ───────────────────────────────────────────────────────
+const canvas       = document.getElementById('canvas');
+const ctx          = canvas.getContext('2d');
+const slider       = document.getElementById('slider');
+const countEl      = document.getElementById('harmonic-count');
+const clearBtn     = document.getElementById('clear-btn');
+const harmonicWrap = document.getElementById('harmonic-wrap');
+const statusEl     = document.getElementById('status');
+
+// ── State ─────────────────────────────────────────────────────
+let W = 0, H = 0;
+let mode      = 'draw';    // 'draw' | 'fourier'
+let isDrawing = false;
+let rawPts    = [];        // [{x,y}] from mouse
+let origPath  = [];        // centered + scaled sampled path (for display)
+let dftComps  = [];        // [{freq, amp, phase}] sorted by amp desc
+let tracePts  = [];        // accumulated tip positions for current cycle
+let harmN     = N_SAMP;    // active harmonic count from slider
+let animT     = 0;         // 0..1, position in current cycle
+let prevTS    = null;
+let raf       = null;
+
+// ── Init ──────────────────────────────────────────────────────
+function init() {
+  resize();
+  window.addEventListener('resize', resize);
+
+  canvas.addEventListener('mousedown',  onDown);
+  canvas.addEventListener('mousemove',  onMove);
+  canvas.addEventListener('mouseup',    onUp);
+  canvas.addEventListener('mouseleave', onUp);
+  canvas.addEventListener('touchstart', e => { e.preventDefault(); onDown(e); }, { passive: false });
+  canvas.addEventListener('touchmove',  e => { e.preventDefault(); onMove(e); }, { passive: false });
+  canvas.addEventListener('touchend',   e => { e.preventDefault(); onUp();   }, { passive: false });
+
+  clearBtn.addEventListener('click', clearAll);
+  slider.addEventListener('input', onSlider);
+
+  drawBackground();
+}
+
+// ── Resize ────────────────────────────────────────────────────
+function resize() {
+  const wrap = document.getElementById('canvas-wrap');
+  W = canvas.width  = wrap.clientWidth;
+  H = canvas.height = wrap.clientHeight;
+  if (mode === 'draw') drawBackground();
+  // Fourier mode redraws every frame automatically
+}
+
+// ── Background grid ───────────────────────────────────────────
+function drawBackground() {
+  ctx.fillStyle = '#07070f';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.beginPath();
+  ctx.strokeStyle = 'rgba(16, 24, 60, 0.75)';
+  ctx.lineWidth = 0.5;
+  for (let x = 0; x <= W; x += GRID_PX) {
+    ctx.moveTo(x + 0.5, 0);
+    ctx.lineTo(x + 0.5, H);
+  }
+  for (let y = 0; y <= H; y += GRID_PX) {
+    ctx.moveTo(0, y + 0.5);
+    ctx.lineTo(W, y + 0.5);
+  }
+  ctx.stroke();
+}
+
+// ── Input helpers ─────────────────────────────────────────────
+function ptFrom(e) {
+  const r    = canvas.getBoundingClientRect();
+  const src  = e.touches ? e.touches[0] : e;
+  return {
+    x: (src.clientX - r.left) * (W / r.width),
+    y: (src.clientY - r.top)  * (H / r.height),
+  };
+}
+
+function onDown(e) {
+  // Allow drawing over an active animation — just reset state first
+  if (mode === 'fourier') {
+    if (raf) { cancelAnimationFrame(raf); raf = null; }
+    mode     = 'draw';
+    origPath = [];
+    dftComps = [];
+    tracePts = [];
+    animT    = 0;
+    prevTS   = null;
+    harmonicWrap.classList.remove('show');
+  }
+  isDrawing = true;
+  rawPts    = [ptFrom(e)];
+  drawBackground();
+  statusEl.textContent = 'RELEASE TO TRANSFORM';
+}
+
+function onMove(e) {
+  if (!isDrawing) return;
+  const p    = ptFrom(e);
+  const last = rawPts[rawPts.length - 1];
+  if (Math.hypot(p.x - last.x, p.y - last.y) < 2) return;
+  rawPts.push(p);
+
+  // Incremental stroke render
+  ctx.beginPath();
+  ctx.moveTo(last.x, last.y);
+  ctx.lineTo(p.x, p.y);
+  ctx.strokeStyle = 'rgba(110, 160, 255, 0.75)';
+  ctx.lineWidth   = 2;
+  ctx.lineCap     = 'round';
+  ctx.stroke();
+}
+
+function onUp() {
+  if (!isDrawing) return;
+  isDrawing = false;
+  if (rawPts.length < MIN_PTS) {
+    drawBackground();
+    statusEl.textContent = 'DRAW A LONGER PATH';
+    setTimeout(() => { statusEl.textContent = 'DRAW A CLOSED SHAPE'; }, 1600);
+    return;
+  }
+  startFourier();
+}
+
+// ── Clear ─────────────────────────────────────────────────────
+function clearAll() {
+  if (raf) { cancelAnimationFrame(raf); raf = null; }
+  mode = 'draw';
+  isDrawing = false;
+  rawPts    = [];
+  origPath  = [];
+  dftComps  = [];
+  tracePts  = [];
+  animT     = 0;
+  prevTS    = null;
+  harmonicWrap.classList.remove('show');
+  drawBackground();
+  statusEl.textContent = 'DRAW A CLOSED SHAPE';
+}
+
+// ── Slider ────────────────────────────────────────────────────
+function onSlider() {
+  harmN = parseInt(slider.value, 10);
+  countEl.textContent = `${harmN} / ${N_SAMP}`;
+  if (mode === 'fourier') {
+    tracePts = [];
+    animT    = 0;
+    prevTS   = null;
+  }
+}
+
+function updateSliderDisplay() {
+  slider.max   = N_SAMP;
+  slider.value = N_SAMP;
+  harmN        = N_SAMP;
+  countEl.textContent = `${N_SAMP} / ${N_SAMP}`;
+}
+
+// ── Path resampling ───────────────────────────────────────────
+function resample(pts) {
+  // Build cumulative arc-length table
+  const lens = [0];
+  for (let i = 1; i < pts.length; i++) {
+    const dx = pts[i].x - pts[i-1].x;
+    const dy = pts[i].y - pts[i-1].y;
+    lens.push(lens[i-1] + Math.hypot(dx, dy));
+  }
+  const total = lens[lens.length - 1];
+  if (total < 1) return Array.from({ length: N_SAMP }, () => ({ x: 0, y: 0 }));
+
+  const out = [];
+  for (let k = 0; k < N_SAMP; k++) {
+    const t  = (k / N_SAMP) * total;
+    let lo = 0, hi = lens.length - 1;
+    while (lo < hi - 1) {
+      const mid = (lo + hi) >> 1;
+      if (lens[mid] <= t) lo = mid; else hi = mid;
+    }
+    const a = (t - lens[lo]) / (lens[hi] - lens[lo] || 1);
+    out.push({
+      x: pts[lo].x + a * (pts[hi].x - pts[lo].x),
+      y: pts[lo].y + a * (pts[hi].y - pts[lo].y),
+    });
+  }
+  return out;
+}
+
+// Center and fit to canvas
+function centerAndFit(pts) {
+  let cx = 0, cy = 0;
+  for (const p of pts) { cx += p.x; cy += p.y; }
+  cx /= pts.length;
+  cy /= pts.length;
+
+  let maxR = 0;
+  for (const p of pts) maxR = Math.max(maxR, Math.hypot(p.x - cx, p.y - cy));
+  if (maxR < 1) maxR = 1;
+
+  const scale = Math.min(W, H) * 0.38 / maxR;
+  return pts.map(p => ({
+    x: (p.x - cx) * scale,
+    y: (p.y - cy) * scale,
+  }));
+}
+
+// ── DFT (O(N²) with incremental rotation) ────────────────────
+function computeDFT(pts) {
+  const out = [];
+  for (let k = 0; k < N_SAMP; k++) {
+    let re = 0, im = 0;
+
+    // delta = -2π·k/N per step n  →  twiddle rotates by -delta clockwise
+    const delta = TAU * k / N_SAMP;
+    const cd = Math.cos(delta), sd = Math.sin(delta);
+    // Start at n=0: e^{-2πi·k·0/N} = 1
+    let ca = 1, sa = 0;
+
+    for (let n = 0; n < N_SAMP; n++) {
+      // Multiply z[n] by (ca - i·sa) = e^{-2πi·k·n/N}
+      re += pts[n].x * ca + pts[n].y * sa;
+      im += pts[n].y * ca - pts[n].x * sa;
+
+      // Advance twiddle: rotate by -delta  (ca+i·sa) *= (cd - i·sd)
+      const nca = ca * cd - sa * sd;
+      sa         = ca * sd + sa * cd;
+      ca         = nca;
+
+      // Re-normalise every 64 steps to keep float error in check
+      if ((n & 63) === 63) {
+        const invR = 1.0 / Math.sqrt(ca * ca + sa * sa);
+        ca *= invR; sa *= invR;
+      }
+    }
+
+    // Remap k > N/2 to negative frequencies so high-k components
+    // rotate slowly (at most N/2 times/cycle) rather than N-k times fast
+    const freq = k > N_SAMP / 2 ? k - N_SAMP : k;
+    out.push({
+      freq,
+      amp:   Math.sqrt(re * re + im * im) / N_SAMP,
+      phase: Math.atan2(im, re),
+    });
+  }
+  // Sort largest amplitude first
+  out.sort((a, b) => b.amp - a.amp);
+  return out;
+}
+
+// ── Start Fourier mode ────────────────────────────────────────
+function startFourier() {
+  statusEl.textContent = 'COMPUTING…';
+
+  // Defer so the status text renders before blocking computation
+  setTimeout(() => {
+    // Close the path so the DFT sees a periodic signal with no jump
+    const closedRaw = [...rawPts, rawPts[0]];
+    const sampled = resample(closedRaw);
+    origPath  = centerAndFit(sampled);
+    dftComps  = computeDFT(origPath);
+
+    updateSliderDisplay();
+    harmonicWrap.classList.add('show');
+
+    mode     = 'fourier';
+    tracePts = [];
+    animT    = 0;
+    prevTS   = null;
+
+    if (raf) cancelAnimationFrame(raf);
+    raf = requestAnimationFrame(animFrame);
+    statusEl.textContent = '';
+  }, 20);
+}
+
+// ── Animation loop ────────────────────────────────────────────
+function animFrame(ts) {
+  if (!prevTS) prevTS = ts;
+  const dt = Math.min((ts - prevTS) / 1000, 0.05); // cap at 50 ms
+  prevTS = ts;
+
+  animT += dt / CYCLE_SEC;
+  if (animT >= 1) animT -= 1;
+
+  renderFourier();
+  raf = requestAnimationFrame(animFrame);
+}
+
+// ── Render one Fourier frame ──────────────────────────────────
+function renderFourier() {
+  drawBackground();
+
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+
+  // Original path (dim ghost)
+  if (origPath.length > 1) {
+    ctx.beginPath();
+    ctx.moveTo(origPath[0].x, origPath[0].y);
+    for (let i = 1; i < origPath.length; i++) ctx.lineTo(origPath[i].x, origPath[i].y);
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(50, 80, 160, 0.3)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // ── Walk the epicycle chain ──
+  let x = 0, y = 0;
+  const maxAmp = dftComps[0]?.amp || 1;
+
+  for (let i = 0; i < harmN; i++) {
+    const { freq, amp, phase } = dftComps[i];
+    const angle = TAU * freq * animT + phase;
+    const nx    = x + amp * Math.cos(angle);
+    const ny    = y + amp * Math.sin(angle);
+
+    // Circle – opacity scales with relative amplitude to reduce visual noise
+    if (amp > 0.4) {
+      const relAmp = amp / maxAmp;
+      const alpha  = Math.max(0.06, Math.min(0.4, relAmp * 0.55));
+      ctx.beginPath();
+      ctx.arc(x, y, amp, 0, TAU);
+      ctx.strokeStyle = `rgba(70, 155, 235, ${alpha})`;
+      ctx.lineWidth   = 0.7;
+      ctx.stroke();
+    }
+
+    // Spoke / arm
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(nx, ny);
+    ctx.strokeStyle = 'rgba(130, 190, 255, 0.3)';
+    ctx.lineWidth   = 0.8;
+    ctx.stroke();
+
+    x = nx; y = ny;
+  }
+
+  // Record tip position; keep a rolling window for the fading tail
+  const TRAIL = 300;
+  tracePts.push({ x, y });
+  if (tracePts.length > TRAIL) tracePts.shift();
+
+  // Traced path — draw in bands so the tail fades out
+  if (tracePts.length > 1) {
+    const BANDS = 16;
+    const len   = tracePts.length;
+    ctx.lineWidth = 2.2;
+    ctx.lineJoin  = 'round';
+    ctx.lineCap   = 'round';
+    for (let b = 0; b < BANDS; b++) {
+      const i0 = Math.floor( b      / BANDS * (len - 1));
+      const i1 = Math.floor((b + 1) / BANDS * (len - 1));
+      if (i1 <= i0) continue;
+      const alpha = ((b + 1) / BANDS) * 0.92;
+      ctx.beginPath();
+      ctx.moveTo(tracePts[i0].x, tracePts[i0].y);
+      for (let i = i0 + 1; i <= i1; i++) ctx.lineTo(tracePts[i].x, tracePts[i].y);
+      ctx.strokeStyle = `rgba(240, 190, 48, ${alpha})`;
+      ctx.shadowColor = '#f0be30';
+      ctx.shadowBlur  = alpha > 0.7 ? 14 : 4;
+      ctx.stroke();
+    }
+    ctx.shadowBlur = 0;
+  }
+
+  // Tip dot
+  ctx.beginPath();
+  ctx.arc(x, y, 3.5, 0, TAU);
+  ctx.fillStyle   = '#f0be30';
+  ctx.shadowColor = '#f0be30';
+  ctx.shadowBlur  = 22;
+  ctx.fill();
+  ctx.shadowBlur  = 0;
+
+  ctx.restore();
+}
+
+// ── Go ────────────────────────────────────────────────────────
+init();
+</script>
+</body>
+</html>
