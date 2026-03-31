@@ -1,5 +1,7 @@
 # Fourier Sketch
 
+**Live demo:** https://benedict-weiss.github.io/fourier-sketch/
+
 Draw a shape, watch it get reconstructed by spinning circles.
 
 ## What it does
